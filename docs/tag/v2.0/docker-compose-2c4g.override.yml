@@ -1,0 +1,41 @@
+# 2核4G 服务器精简覆盖文件（拼团 v2.0）
+#
+# 用法：只启动必需的服务，拼团只跑 1 个实例
+#   docker compose -f docker-compose-app-v2.0.yml -f docker-compose-2c4g.override.yml \
+#     up -d nginx mysql redis group-buy-market-01 s-pay-mall-app
+#
+# 说明：
+# 1) compose 的 up 只启动你列出的服务，没列出的 group-buy-market-02 / phpmyadmin / redis-admin 不会启动；
+#    同时要把 nginx/conf/conf.d/localhost.conf 里 "server <IP>:8092;" 这一行删掉，否则一半请求会 502。
+# 2) JAVA_OPTS 会被 Dockerfile 的 ENTRYPOINT 展开（java -jar $JAVA_OPTS ...），所以这里注入就能限堆。
+# 3) mem_limit 让 JVM 按 cgroup 限制计算默认堆（JDK 8u191+ 支持容器感知）。
+version: '3.8'
+
+services:
+  s-pay-mall-app:
+    mem_limit: 1g
+    environment:
+      - JAVA_OPTS=-Xms256m -Xmx512m -XX:MaxMetaspaceSize=192m -XX:+UseSerialGC -Dfile.encoding=UTF-8
+
+  group-buy-market-01:
+    mem_limit: 1g
+    environment:
+      - JAVA_OPTS=-Xms256m -Xmx512m -XX:MaxMetaspaceSize=192m -XX:+UseSerialGC -Dfile.encoding=UTF-8
+
+  # 2核4G 不建议跑第二个实例；真要跑就把堆和限额再降一档
+  group-buy-market-02:
+    mem_limit: 800m
+    environment:
+      - JAVA_OPTS=-Xms192m -Xmx384m -XX:MaxMetaspaceSize=192m -XX:+UseSerialGC -Dfile.encoding=UTF-8
+
+  mysql:
+    mem_limit: 1g
+    command: >-
+      --default-authentication-plugin=mysql_native_password
+      --innodb-buffer-pool-size=256M
+      --performance-schema=OFF
+      --max-connections=200
+      --innodb-flush-method=O_DIRECT
+
+  redis:
+    mem_limit: 256m

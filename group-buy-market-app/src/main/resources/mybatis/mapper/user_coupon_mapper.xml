@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.bugstack.infrastructure.dao.IUserCouponDao">
+
+    <resultMap id="dataMap" type="cn.bugstack.infrastructure.dao.po.UserCoupon">
+        <id column="id" property="id"/>
+        <result column="coupon_no" property="couponNo"/>
+        <result column="user_id" property="userId"/>
+        <result column="activity_id" property="activityId"/>
+        <result column="team_id" property="teamId"/>
+        <result column="coupon_name" property="couponName"/>
+        <result column="discount_amount" property="discountAmount"/>
+        <result column="status" property="status"/>
+        <result column="store_id" property="storeId"/>
+        <result column="redeem_time" property="redeemTime"/>
+        <result column="redeem_operator" property="redeemOperator"/>
+        <result column="expire_time" property="expireTime"/>
+        <result column="create_time" property="createTime"/>
+        <result column="update_time" property="updateTime"/>
+    </resultMap>
+
+    <!--
+      幂等写入：唯一键 (team_id, user_id) 冲突时静默忽略。
+      INSERT IGNORE 的受影响行数：1 = 新插入，0 = 已存在被忽略。
+      （不用 ON DUPLICATE KEY UPDATE，是为了避免 Connector/J 的 CLIENT_FOUND_ROWS 让行数语义含糊）
+    -->
+    <insert id="insertIgnore" parameterType="cn.bugstack.infrastructure.dao.po.UserCoupon">
+        insert ignore into user_coupon(
+            coupon_no, user_id, activity_id, team_id, coupon_name, discount_amount,
+            status, expire_time, create_time, update_time)
+        values(
+            #{couponNo}, #{userId}, #{activityId}, #{teamId}, #{couponName}, #{discountAmount},
+            #{status}, #{expireTime}, now(), now())
+    </insert>
+
+    <select id="queryByCouponNo" resultMap="dataMap">
+        select coupon_no, user_id, activity_id, team_id, coupon_name, discount_amount,
+               status, store_id, redeem_time, redeem_operator, expire_time, create_time
+        from user_coupon
+        where coupon_no = #{couponNo}
+    </select>
+
+    <!-- 原子核销：InnoDB 行锁保证并发下只有一张券能被核销一次 -->
+    <update id="redeem">
+        update user_coupon
+        set status = 1,
+            store_id = #{storeId},
+            redeem_operator = #{operator},
+            redeem_time = now()
+        where coupon_no = #{couponNo}
+          and status = 0
+          and expire_time &gt; now()
+    </update>
+
+    <select id="queryActivityDiscountAmount" resultType="java.math.BigDecimal">
+        select d.market_expr
+        from group_buy_activity a
+                 join group_buy_discount d on a.discount_id = d.discount_id
+        where a.activity_id = #{activityId}
+          and d.market_plan = 'ZJ'
+        limit 1
+    </select>
+
+    <!-- 成团成员：status=1 表示已支付完成 -->
+    <select id="queryTeamMembers" resultType="java.util.Map">
+        select team_id as teamId, user_id as userId, activity_id as activityId, order_id as orderId
+        from group_buy_order_list
+        where team_id = #{teamId}
+          and status = 1
+    </select>
+
+    <select id="queryStoreStats" resultType="java.util.Map">
+        select store_id    as storeId,
+               count(*)    as total,
+               sum(case when result = 1 then 1 else 0 end) as successCount,
+               sum(case when result = 2 then 1 else 0 end) as duplicateCount,
+               sum(case when result = 3 then 1 else 0 end) as notFoundCount,
+               sum(case when result = 4 then 1 else 0 end) as expiredCount
+        from coupon_redeem_log
+        <where>
+            <if test="storeId != null and storeId != ''">
+                store_id = #{storeId}
+            </if>
+        </where>
+        group by store_id
+        order by total desc
+        limit 50
+    </select>
+
+    <!-- 过期券批量置为已过期（可由定时任务调用） -->
+    <update id="batchExpire">
+        update user_coupon
+        set status = 2
+        where status = 0
+          and expire_time &lt; now()
+        limit #{limit}
+    </update>
+
+    <!--
+      补偿任务：已支付成员中，存在没领到券的团队。
+      只看最近 2 小时，避免每次全表扫描历史数据。
+    -->
+    <select id="queryTeamsMissingCoupon" resultType="java.lang.String">
+        select l.team_id
+        from group_buy_order_list l
+                 left join user_coupon c
+                           on c.team_id = l.team_id and c.user_id = l.user_id
+        where l.status = 1
+          and l.update_time &gt; date_sub(now(), interval 2 hour)
+          and c.id is null
+        group by l.team_id
+        limit #{limit}
+    </select>
+
+</mapper>

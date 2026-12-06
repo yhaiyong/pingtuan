@@ -1,0 +1,126 @@
+# ============================================================================
+# 拼团交易平台 v3.0 精简版 —— 第 2 层：应用 + 前端
+# 目标服务器：腾讯云 2核4G  /  123.207.243.175
+#
+# 启动（与中间件一起给，服务名才能互相解析）：
+#   docker compose -f docker-compose-env.yml -f docker-compose-app.yml up -d
+#
+# 精简点：
+# 1) 拼团只起 1 个实例（去掉 group-buy-market-02），nginx upstream 也只配 1 个
+# 2) 应用端口只绑 127.0.0.1，用来 SSH 隧道调试；对外只有 nginx 的 80
+# 3) 不依赖 ELK：用 tag 拼团v3.0 的代码，logback 里 LOGSTASH appender 本来就是注释掉的
+#
+# 关键地址说明：
+#   浏览器  -> http://123.207.243.175            （nginx:80，按路径转发）
+#   小商城  -> http://s-pay-mall-app:8080        （容器内直连，拼团回调用）
+#   拼团    -> http://group-buy-market-01:8091   （容器内直连，小商城下单用）
+#   支付宝  -> http://123.207.243.175/api/v1/alipay/alipay_notify_url （必须公网可达）
+# ============================================================================
+name: gbm
+
+services:
+  # ------------------------------------------------------- 前端 + 反向代理
+  nginx:
+    image: registry.cn-hangzhou.aliyuncs.com/xfg-studio/nginx:latest
+    container_name: gbm-nginx
+    restart: always
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/html:/usr/share/nginx/html
+      - ./nginx/conf/nginx.conf:/etc/nginx/nginx.conf
+      - ./nginx/conf/conf.d:/etc/nginx/conf.d
+    mem_limit: 64m
+    networks:
+      - my-network
+
+  # ------------------------------------------------------------ 小商城（支付）
+  s-pay-mall-app:
+    image: fuzhengwei/s-pay-mall-ddd-app:3.0
+    container_name: gbm-s-pay-mall
+    restart: on-failure
+    depends_on:
+      mysql:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:18080:8080"
+    environment:
+      - TZ=PRC
+      - SERVER_PORT=8080
+      - JAVA_OPTS=-Xms256m -Xmx448m -XX:MaxMetaspaceSize=192m -XX:+UseSerialGC -Dfile.encoding=UTF-8
+      - SPRING_DATASOURCE_USERNAME=root
+      - SPRING_DATASOURCE_PASSWORD=${DB_PASSWORD:-Gbm@2025Root}
+      - SPRING_DATASOURCE_URL=jdbc:mysql://mysql:3306/s-pay-mall-ddd-market?serverTimezone=UTC&characterEncoding=utf8&autoReconnect=true&serverTimezone=Asia/Shanghai
+      - SPRING_DATASOURCE_DRIVER_CLASS_NAME=com.mysql.cj.jdbc.Driver
+      - SPRING_HIKARI_POOL_NAME=Retail_HikariCP
+      - SPRING_RABBITMQ_ADDRESSES=rabbitmq
+      - SPRING_RABBITMQ_PORT=5672
+      - SPRING_RABBITMQ_USERNAME=${MQ_USER:-admin}
+      - SPRING_RABBITMQ_PASSWORD=${MQ_PASSWORD:-admin}
+      # 小商城 -> 拼团：下单锁单、结算等内部调用，走容器网络，不绕公网
+      - APP_CONFIG_GROUP_BUY_MARKET_API_URL=http://group-buy-market-01:8091
+      # 拼团成团后回调小商城的地址（由拼团服务端发起）
+      - APP_CONFIG_GROUP_BUY_MARKET_NOTIFY_URL=http://s-pay-mall-app:8080/api/v1/alipay/group_buy_notify
+      # 支付宝异步/同步回调：必须公网可达，走 nginx -> 小商城
+      - ALIPAY_NOTIFY_URL=http://123.207.243.175/api/v1/alipay/alipay_notify_url
+      - ALIPAY_RETURN_URL=http://123.207.243.175/index.html
+    volumes:
+      - ./log:/data/log
+    mem_limit: 900m
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - my-network
+
+  # ------------------------------------------------------- 拼团（营销 + 交易）
+  group-buy-market-01:
+    image: fuzhengwei/group-buy-market-app:3.0
+    container_name: gbm-group-buy-market
+    restart: on-failure
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:18091:8091"
+    environment:
+      - TZ=PRC
+      - SERVER_PORT=8091
+      - JAVA_OPTS=-Xms256m -Xmx448m -XX:MaxMetaspaceSize=192m -XX:+UseSerialGC -Dfile.encoding=UTF-8
+      - SPRING_DATASOURCE_USERNAME=root
+      - SPRING_DATASOURCE_PASSWORD=${DB_PASSWORD:-Gbm@2025Root}
+      - SPRING_DATASOURCE_URL=jdbc:mysql://mysql:3306/group_buy_market?serverTimezone=UTC&characterEncoding=utf8&autoReconnect=true&serverTimezone=Asia/Shanghai
+      - SPRING_DATASOURCE_DRIVER_CLASS_NAME=com.mysql.cj.jdbc.Driver
+      - SPRING_HIKARI_POOL_NAME=Retail_HikariCP
+      - SPRING_RABBITMQ_ADDRESSES=rabbitmq
+      - SPRING_RABBITMQ_PORT=5672
+      - SPRING_RABBITMQ_USERNAME=${MQ_USER:-admin}
+      - SPRING_RABBITMQ_PASSWORD=${MQ_PASSWORD:-admin}
+      - REDIS_SDK_CONFIG_HOST=redis
+      - REDIS_SDK_CONFIG_PORT=6379
+      # 扳手工程的配置中心注册在 Redis 上
+      - XFG_WRENCH_CONFIG_SYSTEM=group-buy-market
+      - XFG_WRENCH_CONFIG_REGISTER_HOST=redis
+      - XFG_WRENCH_CONFIG_REGISTER_PORT=6379
+    volumes:
+      - ./log:/data/log
+    mem_limit: 900m
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - my-network
+
+networks:
+  my-network:
+    driver: bridge

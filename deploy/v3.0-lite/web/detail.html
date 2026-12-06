@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>商品详情 · 拼团商城</title>
+<link rel="stylesheet" href="css/shop.css">
+</head>
+<body>
+
+<div class="topbar">
+  <a class="back" href="index.html">‹ 返回</a>
+  <div class="brand">商品详情</div>
+  <div class="user">👤 <span id="uid">-</span></div>
+</div>
+
+<main id="view"><div class="loading">加载中…</div></main>
+
+<div class="bottom-bar" id="bar" style="display:none"></div>
+<div class="toast" id="toast"></div>
+
+<script src="js/common.js"></script>
+<script src="js/goods.js"></script>
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  var userId = AppUtils.getCurrentUserId();
+  if (!userId) return;
+  document.getElementById('uid').textContent = AppUtils.obfuscateUserId(userId);
+
+  var goodsId = new URLSearchParams(location.search).get('goodsId');
+  var g = findGoods(goodsId);
+
+  if (!g) {
+    document.getElementById('view').innerHTML =
+      '<div class="loading">商品不存在或已下架<br><br><a href="index.html" style="color:#ff5f6d">‹ 返回列表</a></div>';
+    return;
+  }
+  document.title = g.name + ' · 拼团商城';
+
+  /* ---------------- 详情主体 ---------------- */
+  document.getElementById('view').innerHTML =
+    '<section class="detail">' +
+      '<div class="cover" style="background:linear-gradient(135deg,' + g.c1 + ',' + g.c2 + ')">' +
+        '<span class="emoji">' + g.emoji + '</span>' +
+        '<span class="tag">' + g.target + '人团</span>' +
+        '<span class="save">直降 ' + money(g.deduction) + '</span>' +
+      '</div>' +
+      '<div class="detail-body">' +
+        '<h1 class="detail-name">' + g.name + '</h1>' +
+        '<div class="detail-prices">' +
+          '<span class="pay">' + money(g.pay) + '</span>' +
+          '<span class="orig">' + money(g.original) + '</span>' +
+          '<span class="cut-badge">拼团立省 ' + money(g.deduction) + '</span>' +
+        '</div>' +
+        '<p class="desc">' + g.desc + '</p>' +
+        '<div class="section-title">正在拼的团</div>' +
+        '<div class="teams" id="teams"><div class="empty-team">正在查在拼的团…</div></div>' +
+        '<div class="section-title">拼团玩法</div>' +
+        '<ol class="steps">' +
+          '<li>点「开团购买」，以 <b>' + money(g.pay) + '</b> 的拼团价下单支付</li>' +
+          '<li>把商品发给朋友，凑满 <b>' + g.target + '</b> 人即可成团</li>' +
+          '<li>180 分钟内未成团自动退款</li>' +
+        '</ol>' +
+      '</div>' +
+    '</section>';
+
+  /* ---------------- 底部操作栏 ---------------- */
+  var bar = document.getElementById('bar');
+  bar.style.display = 'flex';
+  bar.innerHTML =
+    '<a class="orders" href="order-list.html">我的<br>订单</a>' +
+    '<button class="btn solo" data-act="solo">单独购买 ' + money(g.original) + '</button>' +
+    '<button class="btn group" data-act="group">开团购买 ' + money(g.pay) + '</button>';
+
+  bar.addEventListener('click', function (e) {
+    var btn = e.target.closest('button[data-act]');
+    if (!btn) return;
+    if (btn.dataset.act === 'solo') {
+      createOrder(g.goodsId, 0, null, null, g.original, '单独购买');
+    } else {
+      createOrder(g.goodsId, 1, null, g.activityId, g.pay, '开团购买');
+    }
+  });
+
+  /* 团列表里的「参与拼团」 */
+  document.getElementById('view').addEventListener('click', function (e) {
+    var btn = e.target.closest('button[data-act="join"]');
+    if (!btn) return;
+    createOrder(g.goodsId, 1, btn.dataset.team, Number(btn.dataset.activity), g.pay, '参与拼团');
+  });
+
+  /* ---------------- 拉团列表（单次请求，带限流重试） ---------------- */
+  fetchProduct(userId, g.goodsId).then(function (data) {
+    var box = document.getElementById('teams');
+    if (box) box.innerHTML = teamsHtml(g, data);
+  });
+});
+</script>
+</body>
+</html>

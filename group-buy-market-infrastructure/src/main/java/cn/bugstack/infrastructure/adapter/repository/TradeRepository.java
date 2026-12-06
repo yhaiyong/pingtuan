@@ -185,8 +185,15 @@ public class TradeRepository implements ITradeRepository {
 
     @Override
     public GroupBuyActivityEntity queryGroupBuyActivityEntityByActivityId(Long activityId) {
+        // 活动配置是读多写少的静态数据：锁单链路每次请求都会查一次，加本地缓存命中后省掉一次 DB 往返。
+        // TTL 30 秒，活动上下线最多延迟 30 秒生效；生产可改为配置变更时主动失效。
+        GroupBuyActivityEntity cached = activityEntityCache.getIfPresent(activityId);
+        if (null != cached) {
+            return cached;
+        }
+
         GroupBuyActivity groupBuyActivity = groupBuyActivityDao.queryGroupBuyActivityByActivityId(activityId);
-        return GroupBuyActivityEntity.builder()
+        GroupBuyActivityEntity entity = GroupBuyActivityEntity.builder()
                 .activityId(groupBuyActivity.getActivityId())
                 .activityName(groupBuyActivity.getActivityName())
                 .discountId(groupBuyActivity.getDiscountId())
@@ -200,7 +207,17 @@ public class TradeRepository implements ITradeRepository {
                 .tagId(groupBuyActivity.getTagId())
                 .tagScope(groupBuyActivity.getTagScope())
                 .build();
+
+        activityEntityCache.put(activityId, entity);
+        return entity;
     }
+
+    /** 活动配置本地缓存：30 秒过期，最多 2000 个活动 */
+    private final com.google.common.cache.Cache<Long, GroupBuyActivityEntity> activityEntityCache =
+            com.google.common.cache.CacheBuilder.newBuilder()
+                    .expireAfterWrite(30, java.util.concurrent.TimeUnit.SECONDS)
+                    .maximumSize(2000)
+                    .build();
 
     @Override
     public Integer queryOrderCountByActivityId(Long activityId, String userId) {

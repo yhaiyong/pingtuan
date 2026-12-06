@@ -22,6 +22,22 @@ thread:
         # 当线程池中的任务队列已满，并且没有空闲线程可以执行新任务时，CallerRunsPolicy 会将任务回退到调用者线程中运行。这种策略适用于不希望丢失任务且可以接受调用者线程被阻塞的场景。
         policy: CallerRunsPolicy
 
+# 成团通知线程池：初始值，运行时可调（POST /api/v1/gbm/notify/pool）
+notify:
+  pool:
+    core-size: 8
+    max-size: 32
+    queue-capacity: 2000
+    keep-alive-seconds: 60
+    policy: AbortPolicy
+
+# 优惠券
+coupon:
+  # 券有效期（天）
+  valid-days: 30
+  # 查不到活动优惠金额时的兜底面额
+  default-amount: 20.00
+
 # 数据库配置；启动时配置数据库资源信息
 spring:
   datasource:

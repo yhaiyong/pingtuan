@@ -39,3 +39,6 @@ build/
 /group-buy-market-app/data/
 /data/
 /.idea/
+
+# JMeter 运行日志
+jmeter.log

@@ -1,0 +1,105 @@
+# ============================================================================
+# 拼团交易平台 v3.0 精简版 —— 第 1 层：中间件
+# 目标服务器：腾讯云 2核4G  /  123.207.243.175
+#
+# 启动（两个文件必须一起给，服务间靠服务名互相访问）：
+#   docker compose -f docker-compose-env.yml -f docker-compose-app.yml up -d
+#
+# 设计要点：
+# 1) 对外只开 nginx 的 80 端口；MySQL / Redis / RabbitMQ 全部绑定 127.0.0.1，
+#    安全组不要放行 13306 / 16379 / 5672 / 15672，需要时用 SSH 隧道访问
+# 2) 精简掉了 phpMyAdmin、redis-admin、Grafana、ELK —— 2核4G 省内存
+# 3) 镜像全部走阿里云仓库，国内拉取稳定
+# 4) 与 app 层共用项目名 gbm 和网络 my-network，容器之间用服务名互访
+#
+# 密码：默认值写在下面，想改就在同目录建 .env 文件（格式见文件末尾），
+#       注意 MySQL 的密码只在数据卷为空时生效，第一次启动前就要定好
+# ============================================================================
+name: gbm
+
+services:
+  # ------------------------------------------------------------------ MySQL
+  mysql:
+    image: registry.cn-hangzhou.aliyuncs.com/xfg-studio/mysql:8.0.32
+    container_name: gbm-mysql
+    restart: always
+    command: >
+      --default-authentication-plugin=mysql_native_password
+      --innodb-buffer-pool-size=192M
+      --performance-schema=OFF
+      --max-connections=150
+    environment:
+      TZ: Asia/Shanghai
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:-Gbm@2025Root}
+    ports:
+      - "127.0.0.1:13306:3306"
+    volumes:
+      - ./mysql/my.cnf:/etc/mysql/conf.d/mysql.cnf:ro
+      - ./mysql/sql:/docker-entrypoint-initdb.d
+    mem_limit: 800m
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+      start_period: 30s
+    networks:
+      - my-network
+
+  # ------------------------------------------------------------------ Redis
+  redis:
+    image: registry.cn-hangzhou.aliyuncs.com/xfg-studio/redis:6.2
+    container_name: gbm-redis
+    restart: always
+    ports:
+      - "127.0.0.1:16379:6379"
+    volumes:
+      - ./redis/redis.conf:/usr/local/etc/redis/redis.conf
+    command: redis-server /usr/local/etc/redis/redis.conf
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - my-network
+
+  # --------------------------------------------------------------- RabbitMQ
+  rabbitmq:
+    image: registry.cn-hangzhou.aliyuncs.com/xfg-studio/rabbitmq:3.12.9
+    container_name: gbm-rabbitmq
+    restart: always
+    environment:
+      TZ: Asia/Shanghai
+      RABBITMQ_DEFAULT_USER: ${MQ_USER:-admin}
+      RABBITMQ_DEFAULT_PASS: ${MQ_PASSWORD:-admin}
+      # 2核4G 下调低水位线，避免 MQ 吃太多内存拖垮 MySQL
+      RABBITMQ_VM_MEMORY_HIGH_WATERMARK: "0.5"
+    ports:
+      - "127.0.0.1:5672:5672"
+      - "127.0.0.1:15672:15672"
+    volumes:
+      - ./rabbitmq/enabled_plugins:/etc/rabbitmq/enabled_plugins
+    command: rabbitmq-server
+    mem_limit: 448m
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 40s
+    networks:
+      - my-network
+
+networks:
+  my-network:
+    driver: bridge
+
+# ---------------------------------------------------------------------------
+# 可选：在同目录新建 .env 文件覆盖默认密码（务必在第一次启动前决定）
+#
+#   DB_PASSWORD=你的MySQL密码
+#   MQ_USER=admin
+#   MQ_PASSWORD=你的MQ密码
+# ---------------------------------------------------------------------------

@@ -80,17 +80,31 @@ public class ActivityRepository extends AbstractRepository implements IActivityR
 
     @Override
     public SkuVO querySkuByGoodsId(String goodsId) {
+        // 商品配置读多写少，加本地缓存（30 秒），锁单链路每次请求省一次 DB 查询
+        SkuVO cached = skuCache.getIfPresent(goodsId);
+        if (null != cached) {
+            return cached;
+        }
         Sku sku = skuDao.querySkuByGoodsId(goodsId);
         if (null == sku) return null;
-        return SkuVO.builder()
+        SkuVO skuVO = SkuVO.builder()
                 .goodsId(sku.getGoodsId())
                 .goodsName(sku.getGoodsName())
                 .originalPrice(sku.getOriginalPrice())
                 .build();
+        skuCache.put(goodsId, skuVO);
+        return skuVO;
     }
 
     @Override
     public SCSkuActivityVO querySCSkuActivityBySCGoodsId(String source, String channel, String goodsId) {
+        // 渠道-商品-活动映射同样是静态配置，缓存 key 由三个维度拼成
+        String cacheKey = source + "|" + channel + "|" + goodsId;
+        SCSkuActivityVO cached = scSkuActivityCache.getIfPresent(cacheKey);
+        if (null != cached) {
+            return cached;
+        }
+
         SCSkuActivity scSkuActivityReq = new SCSkuActivity();
         scSkuActivityReq.setSource(source);
         scSkuActivityReq.setChannel(channel);
@@ -99,13 +113,29 @@ public class ActivityRepository extends AbstractRepository implements IActivityR
         SCSkuActivity scSkuActivity = skuActivityDao.querySCSkuActivityBySCGoodsId(scSkuActivityReq);
         if (null == scSkuActivity) return null;
 
-        return SCSkuActivityVO.builder()
+        SCSkuActivityVO scSkuActivityVO = SCSkuActivityVO.builder()
                 .source(scSkuActivity.getSource())
                 .chanel(scSkuActivity.getChannel())
                 .activityId(scSkuActivity.getActivityId())
                 .goodsId(scSkuActivity.getGoodsId())
                 .build();
+        scSkuActivityCache.put(cacheKey, scSkuActivityVO);
+        return scSkuActivityVO;
     }
+
+    /** 商品配置本地缓存：30 秒过期 */
+    private final com.google.common.cache.Cache<String, SkuVO> skuCache =
+            com.google.common.cache.CacheBuilder.newBuilder()
+                    .expireAfterWrite(30, java.util.concurrent.TimeUnit.SECONDS)
+                    .maximumSize(5000)
+                    .build();
+
+    /** 渠道商品活动映射本地缓存：30 秒过期 */
+    private final com.google.common.cache.Cache<String, SCSkuActivityVO> scSkuActivityCache =
+            com.google.common.cache.CacheBuilder.newBuilder()
+                    .expireAfterWrite(30, java.util.concurrent.TimeUnit.SECONDS)
+                    .maximumSize(5000)
+                    .build();
 
     @Override
     public boolean isTagCrowdRange(String tagId, String userId) {

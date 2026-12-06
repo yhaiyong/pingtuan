@@ -1,0 +1,19 @@
+# 这些是部署用的本地敏感/大文件，不要提交进仓库
+.ssh/
+dist/
+*.tar
+.env
+pay.env
+log/
+alipay/
+*.pem
+
+# 压测产物：结果文件/HTML 报告/生成的数据文件，体积大且可重跑，不入库
+*.jtl
+perf/*.jtl
+perf/*.log
+perf/report*/
+perf/*-report*/
+perf/coupons.txt
+perf/redeem.txt
+jmeter.log

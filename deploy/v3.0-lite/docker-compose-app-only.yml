@@ -1,0 +1,118 @@
+# ============================================================================
+# 拼团交易平台 v3.0 精简版 —— 只跑两个应用容器
+# 目标服务器：腾讯云 2核4G  /  123.207.243.175  /  Ubuntu 24.04
+#
+# 为什么不是「env + app」两层：
+#   这台服务器上已经有别人（你自己）跑着的中间件，且都在 software_my-network：
+#     mysql 8.0.32 (13306) / redis 6.2 (16379) / rabbitmq 3.12.9 (5672,15672)
+#   所以本方案 **复用** 它们，不再启动自己的 MySQL/Redis/MQ —— 省掉约 1.3GB 内存，
+#   也避免 13306 / 16379 / 5672 端口冲突。
+#
+# 同理，80 端口由系统 nginx 占用（它同时还在给 WaLiSSH 提供 8091 的站点），
+# 所以本方案 **不使用 nginx 容器**，由系统 nginx 反代到下面两个 127.0.0.1 端口。
+#
+# 启动：
+#   cd /data/gbm-v3.0
+#   docker compose -f docker-compose-app-only.yml up -d
+# 依赖同目录的 .env（由部署脚本从现有容器里读出密码后写入，不写死在文件里）
+# ============================================================================
+name: gbm
+
+services:
+  # ------------------------------------------------------------ 小商城（支付）
+  s-pay-mall-app:
+    image: fuzhengwei/s-pay-mall-ddd-app:3.0
+    container_name: gbm-s-pay-mall
+    restart: on-failure
+    # 支付宝 / 微信密钥放在 ./pay.env，改完 up -d 即生效，无需重建镜像
+    env_file:
+      - ./pay.env
+    ports:
+      - "127.0.0.1:18080:8080"
+    environment:
+      - TZ=PRC
+      - SERVER_PORT=8080
+      # 2核4G 且与 ES / WaLiSSH 共用内存，堆压到 384m
+      - JAVA_OPTS=-Xms192m -Xmx384m -XX:MaxMetaspaceSize=160m -XX:+UseSerialGC -Dfile.encoding=UTF-8
+      - SPRING_DATASOURCE_USERNAME=root
+      - SPRING_DATASOURCE_PASSWORD=${DB_PASSWORD}
+      - SPRING_DATASOURCE_URL=jdbc:mysql://mysql:3306/s-pay-mall-ddd-market?serverTimezone=UTC&characterEncoding=utf8&autoReconnect=true&serverTimezone=Asia/Shanghai
+      - SPRING_DATASOURCE_DRIVER_CLASS_NAME=com.mysql.cj.jdbc.Driver
+      - SPRING_HIKARI_POOL_NAME=Retail_HikariCP
+      - SPRING_RABBITMQ_ADDRESSES=rabbitmq
+      - SPRING_RABBITMQ_PORT=5672
+      - SPRING_RABBITMQ_USERNAME=${MQ_USER}
+      - SPRING_RABBITMQ_PASSWORD=${MQ_PASSWORD}
+      # 小商城 -> 拼团：内部调用走容器网络
+      - APP_CONFIG_GROUP_BUY_MARKET_API_URL=http://group-buy-market-01:8091
+      # 拼团成团后回调小商城
+      - APP_CONFIG_GROUP_BUY_MARKET_NOTIFY_URL=http://s-pay-mall-app:8080/api/v1/alipay/group_buy_notify
+      # 支付宝回调：必须公网可达，走系统 nginx -> 本容器
+      - ALIPAY_NOTIFY_URL=http://123.207.243.175/api/v1/alipay/alipay_notify_url
+      - ALIPAY_RETURN_URL=http://123.207.243.175/index.html
+    volumes:
+      - ./log:/data/log
+    mem_limit: 700m
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - software_my-network
+
+  # ------------------------------------------------------- 拼团（营销 + 交易）
+  group-buy-market-01:
+    image: fuzhengwei/group-buy-market-app:3.0
+    container_name: gbm-group-buy-market
+    restart: on-failure
+    ports:
+      - "127.0.0.1:18091:8091"
+    environment:
+      - TZ=PRC
+      - SERVER_PORT=8091
+      # Tomcat 参数：课程默认是「1核2G」配置（20 连接/20 线程/10 等待位），实测尾部灾难
+      #   A 20线程 : p95 2825ms  p99 5555ms  max 60015ms（撞 nginx 60s 超时）
+      #   B 100线程: p95 1260ms  p99 1488ms  max 4225ms   ← 采用
+      #   C 200线程: p95 1598ms  p99 1909ms  max 4898ms（2 核上线程过多，上下文切换开销）
+      # 详见 perf/压测报告.md「Tomcat 线程数实验」
+      - SERVER_TOMCAT_MAX_CONNECTIONS=8192
+      - SERVER_TOMCAT_THREADS_MAX=100
+      - SERVER_TOMCAT_ACCEPT_COUNT=100
+      # 停掉 Elasticsearch 后腾出约 525MB，堆从 384m 提到 900m（GC 频率是长尾的主因）
+      - JAVA_OPTS=-Xms384m -Xmx900m -XX:MaxMetaspaceSize=256m -XX:+UseSerialGC -Dfile.encoding=UTF-8
+      - SPRING_DATASOURCE_USERNAME=root
+      - SPRING_DATASOURCE_PASSWORD=${DB_PASSWORD}
+      - SPRING_DATASOURCE_URL=jdbc:mysql://mysql:3306/group_buy_market?serverTimezone=UTC&characterEncoding=utf8&autoReconnect=true&serverTimezone=Asia/Shanghai
+      - SPRING_DATASOURCE_DRIVER_CLASS_NAME=com.mysql.cj.jdbc.Driver
+      - SPRING_HIKARI_POOL_NAME=Retail_HikariCP
+      - SPRING_RABBITMQ_ADDRESSES=rabbitmq
+      - SPRING_RABBITMQ_PORT=5672
+      - SPRING_RABBITMQ_USERNAME=${MQ_USER}
+      - SPRING_RABBITMQ_PASSWORD=${MQ_PASSWORD}
+      - REDIS_SDK_CONFIG_HOST=redis
+      - REDIS_SDK_CONFIG_PORT=6379
+      # 扳手工程的配置中心注册在 Redis 上
+      - XFG_WRENCH_CONFIG_SYSTEM=group-buy-market
+      - XFG_WRENCH_CONFIG_REGISTER_HOST=redis
+      - XFG_WRENCH_CONFIG_REGISTER_PORT=6379
+      # 日志级别：单次锁单请求会打 13 行 INFO（约 2.5KB），200 RPS 下是 2600 行/秒、500KB/秒
+      # 实测把 cn.bugstack 调到 WARN：饱和吞吐 244 → 320 TPS（+31%），200RPS 下 p99 157 → 27ms
+      # 排查问题时可在运行期调回：POST /actuator/loggers/cn.bugstack  {"configuredLevel":"INFO"}
+      - LOGGING_LEVEL_CN_BUGSTACK=warn
+    volumes:
+      - ./log:/data/log
+    # 900m 堆 + 256m 元空间 + 线程栈/直接内存，限额给到 1200m
+    mem_limit: 1200m
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - software_my-network
+
+networks:
+  # 复用服务器上已有的桥接网络（mysql/redis/rabbitmq 都在这个网络里）
+  software_my-network:
+    external: true

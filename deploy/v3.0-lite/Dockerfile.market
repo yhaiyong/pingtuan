@@ -1,0 +1,15 @@
+# 拼团 v3.0 镜像 —— 与仓库 Dockerfile 内容一致，只把 FROM 换成国内可达的基础镜像
+# （仓库原版用的是 docker.io/openjdk:8-jre-slim，本机 Docker Desktop 的网易加速已 502）
+# 构建方式与仓库 build.sh 等价，context 仍是 group-buy-market-app 模块目录
+FROM registry.cn-hangzhou.aliyuncs.com/xfg-studio/openjdk:8-jre-slim
+
+MAINTAINER xiaofuge
+
+ENV PARAMS=""
+
+ENV TZ=PRC
+RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
+
+ADD target/group-buy-market-app.jar /group-buy-market-app.jar
+
+ENTRYPOINT ["sh","-c","java -jar $JAVA_OPTS /group-buy-market-app.jar $PARAMS"]
